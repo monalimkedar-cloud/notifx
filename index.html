@@ -426,7 +426,7 @@
   }
 
   function connectSocket() {
-    socket = io(SERVER_URL, { transports: ['websocket'], query: { token } });
+    socket = io(SERVER_URL, { transports: ['websocket', 'polling'], query: { token } });
     socket.on('connect', () => { setStatus(true); showToast('Connected', `Listening as ${currentUser.email}`, 'system'); });
     socket.on('notification', (notif) => {
       playNotifSound();
