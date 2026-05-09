@@ -3,13 +3,15 @@ const express = require("express");
 const router = express.Router();
 const rateLimit = require("express-rate-limit");
 const { body, param, validationResult } = require("express-validator");
-const { Notification } = require("./db");
+const { Notification, User } = require("./db");
 const { sendNotification } = require("./notificationService");
 const { verifyToken } = require("./middleware/auth");
+const { GoogleGenerativeAI } = require("@google/generative-ai");
 
 router.use(verifyToken);
 
-// Helper to check validation results
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+
 const validate = (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -19,7 +21,6 @@ const validate = (req, res) => {
   return true;
 };
 
-// Rate limit on /send
 const sendLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 20,
@@ -35,17 +36,14 @@ router.get("/", async (req, res) => {
     const page  = Math.max(1, parseInt(req.query.page)  || 1);
     const limit = Math.min(50, parseInt(req.query.limit) || 20);
     const skip  = (page - 1) * limit;
-
     const filter = { userId: req.user.id };
     if (req.query.type && ["message","alert","system","promotion"].includes(req.query.type)) {
       filter.type = req.query.type;
     }
-
     const [notifications, total] = await Promise.all([
       Notification.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
       Notification.countDocuments(filter),
     ]);
-
     res.json({
       success: true,
       data: notifications,
@@ -66,9 +64,48 @@ router.get("/unread/count", async (req, res) => {
   }
 });
 
+// GET — AI summary of unread notifications
+router.get("/ai/summary", async (req, res) => {
+  try {
+    const notifications = await Notification.find({
+      userId: req.user.id,
+      isRead: false,
+    }).sort({ createdAt: -1 }).limit(50);
+
+    if (notifications.length === 0) {
+      return res.json({ success: true, summary: "You have no unread notifications! You are all caught up. 🎉" });
+    }
+
+    const notifText = notifications.map((n, i) =>
+      `${i + 1}. [${n.type.toUpperCase()}] ${n.title}: ${n.message}`
+    ).join("\n");
+
+    const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" });
+    const prompt = `You are a helpful assistant. Summarize these ${notifications.length} unread notifications in 2-3 short sentences. Be concise and friendly. Focus on what's most important.\n\nNotifications:\n${notifText}`;
+    const result = await model.generateContent(prompt);
+    const summary = result.response.text();
+
+    res.json({ success: true, summary, count: notifications.length });
+  } catch (error) {
+    res.status(500).json({ success: false, message: "AI summary failed: " + error.message });
+  }
+});
+
+// GET — find user by email
+router.get("/user/find", async (req, res) => {
+  try {
+    const { email } = req.query;
+    if (!email) return res.status(400).json({ success: false, message: "Email is required." });
+    const user = await User.findOne({ email: email.toLowerCase() }).select("_id email");
+    if (!user) return res.status(404).json({ success: false, message: "No user found with that email." });
+    res.json({ success: true, user: { id: user._id, email: user.email } });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
 // PATCH — mark single as read
-router.patch(
-  "/:id/read",
+router.patch("/:id/read",
   [param("id").isMongoId().withMessage("Invalid notification ID.")],
   async (req, res) => {
     try {
@@ -78,8 +115,7 @@ router.patch(
         { isRead: true },
         { new: true }
       );
-      if (!notification)
-        return res.status(404).json({ success: false, message: "Notification not found." });
+      if (!notification) return res.status(404).json({ success: false, message: "Notification not found." });
       res.json({ success: true, data: notification });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
@@ -102,8 +138,7 @@ router.patch("/read/all", async (req, res) => {
 });
 
 // DELETE — delete single
-router.delete(
-  "/:id",
+router.delete("/:id",
   [param("id").isMongoId().withMessage("Invalid notification ID.")],
   async (req, res) => {
     try {
@@ -112,8 +147,7 @@ router.delete(
         _id: req.params.id,
         userId: req.user.id,
       });
-      if (!notification)
-        return res.status(404).json({ success: false, message: "Notification not found." });
+      if (!notification) return res.status(404).json({ success: false, message: "Notification not found." });
       res.json({ success: true, message: "Notification deleted." });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
@@ -135,12 +169,9 @@ router.delete("/", async (req, res) => {
   }
 });
 
-// POST — send notification
-router.post(
-  "/send",
-  sendLimiter,
+// POST — send notification (by userId or email)
+router.post("/send", sendLimiter,
   [
-    body("userId").notEmpty().withMessage("Target userId is required."),
     body("title").notEmpty().withMessage("Title is required.").trim(),
     body("message").notEmpty().withMessage("Message is required.").trim(),
     body("type").optional().isIn(["message","alert","system","promotion"]).withMessage("Invalid notification type."),
@@ -148,7 +179,16 @@ router.post(
   async (req, res) => {
     try {
       if (!validate(req, res)) return;
-      const { userId, title, message, type } = req.body;
+      let { userId, email, title, message, type } = req.body;
+
+      if (!userId && email) {
+        const user = await User.findOne({ email: email.toLowerCase() });
+        if (!user) return res.status(404).json({ success: false, message: "No user found with that email." });
+        userId = user._id.toString();
+      }
+
+      if (!userId) return res.status(400).json({ success: false, message: "Either userId or email is required." });
+
       const notification = await sendNotification(userId, title, message, type);
       res.json({ success: true, data: notification });
     } catch (error) {

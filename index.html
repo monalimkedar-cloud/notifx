@@ -269,9 +269,9 @@
     <div>
       <div class="section-label">Send Test Notification</div>
       <div class="send-card">
-        <div class="input-group">
-          <label>Target User ID</label>
-          <input type="text" id="targetUserId" placeholder="MongoDB user _id"/>
+       <div class="input-group">
+         <label>Target Email</label>
+          <input type="text" id="targetEmail" placeholder="user@example.com"/>
         </div>
         <div class="input-group">
           <label>Title</label>
@@ -301,10 +301,11 @@
         <h1 class="main-title">Notifications</h1>
         <span class="badge" id="unreadBadge">0</span>
       </div>
-      <div class="actions">
-        <button class="btn-sm" onclick="markAllRead()">Mark all read</button>
-        <button class="btn-sm" onclick="loadNotifications()">↻ Refresh</button>
-        <button class="btn-sm danger" onclick="clearAll()">🗑 Clear all</button>
+     <div class="actions">
+      <button class="btn-sm" onclick="getAISummary()">🤖 AI Summary</button>
+      <button class="btn-sm" onclick="markAllRead()">Mark all read</button>
+      <button class="btn-sm" onclick="loadNotifications()">↻ Refresh</button>
+      <button class="btn-sm danger" onclick="clearAll()">🗑 Clear all</button>
       </div>
     </div>
 
@@ -613,22 +614,59 @@
   }
 
   async function sendTestNotification() {
-    const userId  = document.getElementById('targetUserId').value.trim();
+    const email = document.getElementById('targetEmail').value.trim();
     const title   = document.getElementById('notifTitle').value.trim();
     const message = document.getElementById('notifMessage').value.trim();
     const type    = document.getElementById('notifType').value;
-    if (!userId || !title || !message) return showToast('Fill all fields','Target User ID, Title and Message are required','alert');
+    if (!email || !title || !message) return showToast('Fill all fields','Target Email, Title and Message are required','alert');
     try {
-      const data = await authFetch(`${SERVER_URL}/api/notifications/send`, { method:'POST', body: JSON.stringify({ userId, title, message, type }) });
+      const data = await authFetch(`${SERVER_URL}/api/notifications/send`, { method:'POST', body: JSON.stringify({ email, title, message, type }) });
       if (data.success) {
-        showToast('Sent!', `Notification dispatched to ${userId}`, 'system');
+        showToast('Sent!', `Notification dispatched to ${email}`, 'system');
         document.getElementById('notifTitle').value   = '';
         document.getElementById('notifMessage').value = '';
         if (userId === currentUser.id) loadNotifications();
       }
     } catch { showToast('Error','Could not send notification','alert'); }
   }
+  async function getAISummary() {
+  try {
+    const btn = document.querySelector('[onclick="getAISummary()"]');
+    btn.textContent = '🤖 Thinking...';
+    btn.disabled = true;
 
+    const data = await authFetch(`${SERVER_URL}/api/notifications/ai/summary`);
+    
+    if (data.success) {
+      showToast('🤖 AI Summary', data.summary, 'system');
+      // Also show in a bigger popup
+      const el = document.createElement('div');
+      el.style.cssText = `
+        position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+        background:#1a1a1a; border:1px solid #2a2a2a; border-radius:16px;
+        padding:28px 32px; max-width:480px; width:90%; z-index:9999;
+        box-shadow:0 20px 60px rgba(0,0,0,0.8); font-family:'DM Mono',monospace;
+      `;
+      el.innerHTML = `
+        <div style="font-family:'Syne',sans-serif;font-size:16px;font-weight:700;margin-bottom:12px;color:#e8ff5a;">
+          🤖 AI Summary — ${data.count} unread notifications
+        </div>
+        <div style="font-size:13px;color:#ccc;line-height:1.7;">${data.summary}</div>
+        <button onclick="this.parentElement.remove()" style="
+          margin-top:20px; padding:8px 20px; background:#e8ff5a; color:#0a0a0a;
+          border:none; border-radius:8px; font-family:'DM Mono',monospace;
+          font-size:12px; cursor:pointer; font-weight:500;
+        ">Got it!</button>
+      `;
+      document.body.appendChild(el);
+    }
+  } catch {
+    showToast('Error', 'Could not get AI summary', 'alert');
+  } finally {
+    const btn = document.querySelector('[onclick="getAISummary()"]');
+    if (btn) { btn.textContent = '🤖 AI Summary'; btn.disabled = false; }
+  }
+}
   // ── Utilities ─────────────────────────────────────────────────────────────
   function showToast(title, msg, type = 'system') {
     const el = document.createElement('div');
